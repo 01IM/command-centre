@@ -78,7 +78,10 @@ function openForm({ title, fields, submitLabel = 'Save', onSubmit, onDelete, ext
       const req = f.required ? 'required' : '';
       let input;
       if (f.type === 'textarea') input = `<textarea name="${f.name}" rows="${f.rows || 4}" placeholder="${esc(f.placeholder || '')}" ${req}>${esc(v)}</textarea>`;
-      else if (f.type === 'select') input = `<select name="${f.name}" ${req}>${f.options.map((o) => { const [val, lab] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(val)}" ${String(val) === String(v) ? 'selected' : ''}>${esc(lab)}</option>`; }).join('')}</select>`;
+      else if (f.type === 'select') {
+        const opt = (o) => { const [val, lab] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(val)}" ${String(val) === String(v) ? 'selected' : ''}>${esc(lab)}</option>`; };
+        input = `<select name="${f.name}" ${req}>${f.options.map((o) => (o && o.group ? `<optgroup label="${esc(o.group)}">${o.options.map(opt).join('')}</optgroup>` : opt(o))).join('')}</select>`;
+      }
       else if (f.type === 'file') input = `<input type="file" name="${f.name}" accept="${f.accept || ''}" ${f.multiple ? 'multiple' : ''}>`;
       else input = `<input type="${f.type || 'text'}" name="${f.name}" value="${esc(v)}" placeholder="${esc(f.placeholder || '')}" ${req} ${f.step ? `step="${f.step}"` : ''} ${f.inputmode ? `inputmode="${f.inputmode}"` : ''} ${f.suggest ? `list="dl-${f.name}" autocomplete="off"` : ''}>${f.suggest ? `<datalist id="dl-${f.name}">${f.suggest.map((o) => `<option value="${esc(o)}">`).join('')}</datalist>` : ''}`;
       return `<label class="${f.wide ? 'wide' : ''}" ${f.group ? `data-group="${f.group}"` : ''}><span>${esc(f.label)}</span>${input}${f.hint ? `<small>${esc(f.hint)}</small>` : ''}</label>`;
@@ -92,6 +95,12 @@ function openForm({ title, fields, submitLabel = 'Save', onSubmit, onDelete, ext
     </div>
   </form>`;
   const form = $('form', dlg);
+  // Time boxes with a 15-minute step: the picker only offers :00 :15 :30 :45, and anything typed snaps to the nearest one
+  form.querySelectorAll('input[type=time][step="900"]').forEach((inp) => inp.addEventListener('change', () => {
+    const [h, m] = (inp.value || '').split(':').map(Number); if (isNaN(h) || isNaN(m)) return;
+    const t = Math.min(23 * 60 + 45, Math.round((h * 60 + m) / 15) * 15);
+    inp.value = `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+  }));
   const typeSel = form.querySelector('select[name=type]');
   if (typeSel && form.querySelector('[data-group]')) { const syncG = () => form.querySelectorAll('[data-group]').forEach((l) => { l.style.display = l.dataset.group === typeSel.value ? '' : 'none'; }); typeSel.addEventListener('change', syncG); syncG(); }
   const np = form.querySelector('[name=newPerson]');
@@ -143,7 +152,7 @@ const travelView = { tab: 'trips' };
 document.addEventListener('toggle', (e) => { const ds = e.target?.dataset || {}; if (!e.target.open) return; if (ds.flYear) travelView.flYear = ds.flYear; if (ds.tripYear) travelView.tripYear = ds.tripYear; }, true);
 // Short country / city names written out in full (UK → United Kingdom, UAE → United Arab Emirates…)
 const COUNTRY_ABBR = { UK: 'United Kingdom', GB: 'United Kingdom', 'U.K.': 'United Kingdom', GBR: 'United Kingdom', England: 'United Kingdom (England)', Scotland: 'United Kingdom (Scotland)', Wales: 'United Kingdom (Wales)',
-  US: 'United States', USA: 'United States', 'U.S.': 'United States', 'U.S.A.': 'United States', America: 'United States',
+  US: 'United States', USA: 'United States', 'United States of America': 'United States', 'U.S.': 'United States', 'U.S.A.': 'United States', America: 'United States',
   UAE: 'United Arab Emirates', 'U.A.E.': 'United Arab Emirates', Emirates: 'United Arab Emirates', KSA: 'Saudi Arabia', Saudi: 'Saudi Arabia', KW: 'Kuwait', KWT: 'Kuwait',
   PK: 'Pakistan', PAK: 'Pakistan', IN: 'India', IND: 'India', MY: 'Malaysia', MYS: 'Malaysia', SG: 'Singapore', SGP: 'Singapore', QA: 'Qatar', QAT: 'Qatar', BH: 'Bahrain', BHR: 'Bahrain', OM: 'Oman', OMN: 'Oman',
   TR: 'Turkey', TUR: 'Turkey', 'Türkiye': 'Turkey', NL: 'Netherlands', NLD: 'Netherlands', Holland: 'Netherlands', DE: 'Germany', DEU: 'Germany', FR: 'France', FRA: 'France', IT: 'Italy', ITA: 'Italy', ES: 'Spain', ESP: 'Spain',
@@ -290,7 +299,7 @@ function meetingForm(m = {}, { date } = {}) {
       { name: 'title', label: 'Meeting', required: true, value: m.title, placeholder: 'Call with…', wide: true },
       { name: 'tag', label: 'Tag', value: m.tag || 'Ignixtech', suggest: tags, placeholder: 'Ignixtech, Plot.it…' },
       { name: 'date', label: 'Date', type: 'date', required: true, value: m.date || date || ymd(new Date()) },
-      { name: 'time', label: 'Start', type: 'time', required: true, value: m.time },
+      { name: 'time', label: 'Start', type: 'time', step: 900, required: true, value: m.time },
       { name: 'duration', label: 'Length', type: 'select', options: [['15', '15 min'], ['30', '30 min'], ['45', '45 min'], ['60', '1 hour'], ['90', '1½ hours'], ['120', '2 hours']], value: String(m.duration || 60) },
       { name: 'link', label: 'Zoom / Teams / Meet link', value: m.link, placeholder: 'https://zoom.us/j/…', wide: true },
       { name: 'notes', label: 'Notes (optional)', value: m.notes, wide: true },
@@ -1023,7 +1032,7 @@ function planForm(p = {}) {
       { name: 'title', label: 'What', required: true, value: p.title, placeholder: 'Family dinner, outing with friends, trip to…', wide: true },
       { name: 'type', label: 'Type', type: 'select', options: [['family', 'Family'], ['friends', 'Friends'], ['travel', 'Travel'], ['work', 'Work'], ['other', 'Other']], value: p.type || 'family' },
       { name: 'date', label: 'Date', type: 'date', required: true, value: p.date },
-      { name: 'time', label: 'Time (optional)', type: 'time', value: p.time },
+      { name: 'time', label: 'Time (optional)', type: 'time', step: 900, value: p.time },
       { name: 'end', label: 'Until (multi-day)', type: 'date', value: p.end },
       { name: 'where', label: 'Where', value: p.where, wide: true },
       { name: 'notes', label: 'Notes', type: 'textarea', rows: 3, value: p.notes, wide: true },
@@ -1134,7 +1143,7 @@ function tripForm(t = {}) {
     fields: [
       { name: 'from', label: 'From', type: 'date', required: true, value: t.from },
       { name: 'to', label: 'To', type: 'date', value: t.to },
-      { name: 'country', label: 'Country', required: true, value: t.country },
+      { name: 'country', label: 'Country', type: 'select', required: true, options: countryOptions(t.country), value: t.country ? countryName(t.country) : '' },
       { name: 'reason', label: 'Reason', value: t.reason, suggest: ['Leisure', 'Studies', 'Home', 'Umrah', 'Transit', 'Work', 'Family', 'Medical'] },
       { name: 'cities', label: 'Cities', value: t.cities, wide: true },
     ],
@@ -1724,6 +1733,36 @@ function holidayList() {
           <span class="hol-adj">${r.hkey ? `<button class="icon-btn sm" data-hshift="${r.hkey}:-1" title="One day earlier">‹</button><button class="icon-btn sm" data-hshift="${r.hkey}:1" title="One day later">›</button>` : ''}</span></div>`).join('')}</div></details>`;
     }).join('')}
   </section>`;
+}
+
+// Times in 15-minute steps (12:00 am … 11:45 pm) for drop-downs; keeps an existing odd time if one was saved before.
+function quarterTimes(current, { optional = false } = {}) {
+  const out = optional ? [['', '— No time —']] : [];
+  for (let m = 0; m < 1440; m += 15) {
+    const hh = String(Math.floor(m / 60)).padStart(2, '0'), mm = String(m % 60).padStart(2, '0');
+    out.push([`${hh}:${mm}`, new Date(2000, 0, 1, m / 60 | 0, m % 60).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).toLowerCase()]);
+  }
+  if (current && !out.some(([v]) => v === current)) out.splice(optional ? 1 : 0, 0, [current, new Date(`2000-01-01T${current}`).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).toLowerCase()]);
+  return out;
+}
+
+// Every country, with the ones you've visited most at the top
+const ISO_REGIONS = 'AF AX AL DZ AS AD AO AI AG AR AM AW AU AT AZ BS BH BD BB BY BE BZ BJ BM BT BO BA BW BR VG BN BG BF BI KH CM CA CV KY CF TD CL CN CO KM CG CD CK CR CI HR CU CW CY CZ DK DJ DM DO EC EG SV GQ ER EE SZ ET FO FJ FI FR GF PF GA GM GE DE GH GI GR GL GD GP GU GT GG GN GW GY HT HN HK HU IS IN ID IR IQ IE IM IL IT JM JP JE JO KZ KE KI XK KW KG LA LV LB LS LR LY LI LT LU MO MG MW MY MV ML MT MH MQ MR MU YT MX FM MD MC MN ME MS MA MZ MM NA NR NP NL NC NZ NI NE NG KP MK MP NO OM PK PW PS PA PG PY PE PH PL PT PR QA RE RO RU RW BL SH KN LC MF PM VC WS SM ST SA SN RS SC SL SG SX SK SI SB SO ZA KR SS ES LK SD SR SE CH SY TW TJ TZ TH TL TG TO TT TN TR TM TC TV UG UA AE GB US UY UZ VU VA VE VN WF EH YE ZM ZW'.split(' ');
+let ALL_COUNTRIES = null;
+function allCountries() {
+  if (ALL_COUNTRIES) return ALL_COUNTRIES;
+  let dn = null; try { dn = new Intl.DisplayNames(['en'], { type: 'region' }); } catch { /* old browser */ }
+  ALL_COUNTRIES = [...new Set(ISO_REGIONS.map((c) => countryName(dn ? dn.of(c) : c)))].sort((a, b) => a.localeCompare(b));
+  return ALL_COUNTRIES;
+}
+function countryOptions(current) {
+  const counts = new Map();
+  for (const t of list('trips')) { const c = countryName(t.country); if (c) counts.set(c, (counts.get(c) || 0) + 1); }
+  const visited = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([c, n]) => [c, `${c}  ·  ${n} trip${n === 1 ? '' : 's'}`]);
+  const all = allCountries();
+  const cur = countryName(current);
+  const extra = cur && !all.includes(cur) && !counts.has(cur) ? [[cur, cur]] : [];
+  return [['', 'Choose a country…'], ...extra, ...(visited.length ? [{ group: 'Visited', options: visited }] : []), { group: 'All countries', options: all }];
 }
 
 function homeCustom() { const l = state.settings['homeLayout_' + deviceType()]; return !!(l?.order?.length || Object.keys(l?.size || {}).length); }

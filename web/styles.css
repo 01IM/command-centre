@@ -1280,3 +1280,4 @@ body { background: var(--bg) !important; }
 .uf-line .ico { width: 18px; height: 18px; }
 .uf-meta { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line-soft); color: var(--text-3); font-size: 12.5px; }
 .uf-plane { width: 18px; height: 18px; fill: currentColor; transform: rotate(90deg); flex: none; }
+.tb-pill .tb-logo { width: 18px; height: 18px; border-radius: 5px; display: block; pointer-events: none; }
