@@ -918,10 +918,58 @@ const aircraftFamily = (s) => {
 };
 const durMin = (s) => { const m = (s || '').match(/(\d+):(\d+)/); return m ? +m[1] * 60 + +m[2] : 0; };
 
+// ---------- Upcoming flights ----------
+const flightAt = (f) => new Date(`${f.date}T${(f.dep || '00:00').slice(0, 5)}`);
+const isUpcoming = (f) => flightAt(f) > new Date();
+// Airports you've flown through before, so a typed code like "DXB" shows its city
+function knownAirports() {
+  const m = new Map();
+  for (const f of list('flights')) for (const s of [f.from, f.to]) { const a = ap(s); if (a.iata && a.city && a.city !== a.iata && !m.has(a.iata)) m.set(a.iata, s); }
+  return m;
+}
+function airportField(v) {
+  const t = (v || '').trim(); if (!t) return '';
+  const code = (t.match(/\(([A-Z]{3})/) || t.match(/^([A-Za-z]{3})$/) || [])[1];
+  return code ? knownAirports().get(code.toUpperCase()) || code.toUpperCase() : t;
+}
+function flightForm(f = {}) {
+  const aps = [...knownAirports().entries()].map(([c, s]) => `${ap(s).city} (${c})`);
+  const airlines = [...new Set(list('flights').map((x) => airlineName(x.airline)).filter(Boolean))];
+  const shown = (s) => { const a = ap(s); return !s ? '' : a.city && a.city !== a.iata ? `${a.city} (${a.iata})` : a.iata; };
+  openForm({
+    title: f.id ? 'Edit flight' : 'Upcoming flight',
+    fields: [
+      { name: 'date', label: 'Date', type: 'date', required: true, value: f.date },
+      { name: 'number', label: 'Flight number', value: f.number, placeholder: 'KU 101' },
+      { name: 'from', label: 'From', required: true, value: shown(f.from), suggest: aps, placeholder: 'KWI or Kuwait (KWI)' },
+      { name: 'to', label: 'To', required: true, value: shown(f.to), suggest: aps, placeholder: 'LHR' },
+      { name: 'dep', label: 'Departs', type: 'time', value: (f.dep || '').slice(0, 5) },
+      { name: 'arr', label: 'Arrives', type: 'time', value: (f.arr || '').slice(0, 5) },
+      { name: 'airline', label: 'Airline', value: airlineName(f.airline), suggest: airlines },
+      { name: 'aircraft', label: 'Aircraft (optional)', value: aircraftName(f.aircraft), placeholder: 'Boeing 777-300ER' },
+      { name: 'ref', label: 'Booking ref / seat (optional)', value: f.ref, placeholder: 'ABC123 · 32K' },
+    ],
+    onSubmit: (v) => upsert('flights', { ...f, ...v, number: (v.number || '').toUpperCase().trim(), from: airportField(v.from), to: airportField(v.to), dep: v.dep ? v.dep + ':00' : '', arr: v.arr ? v.arr + ':00' : '', upcoming: true }),
+    onDelete: f.id ? () => remove('flights', f.id) : null,
+  });
+}
+function upcomingBlock() {
+  const up = list('flights').filter((f) => f.date && isUpcoming(f)).sort((a, b) => flightAt(a) - flightAt(b));
+  const rel = (f) => { const d = daysUntil(f.date); return d === 0 ? 'Today' : d === 1 ? 'Tomorrow' : `In ${d} days`; };
+  const cards = up.map((f) => { const a = ap(f.from), b = ap(f.to); return `<div class="up-flight" data-edit-flight="${esc(f.id)}">
+      <div class="uf-when"><b>${rel(f)}</b><small>${D(f.date).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}</small></div>
+      <div class="uf-route"><div><strong>${esc(a.iata || f.from)}</strong><small>${esc(a.city !== a.iata ? a.city : '')}</small><em>${f.dep ? fmtTime(flightAt(f)) : ''}</em></div>
+        <div class="uf-line"><i></i><svg class="uf-plane" viewBox="0 0 24 24"><path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/></svg><i></i></div>
+        <div class="r"><strong>${esc(b.iata || f.to)}</strong><small>${esc(b.city !== b.iata ? b.city : '')}</small><em>${f.arr ? fmtTime(new Date(`${f.date}T${f.arr.slice(0, 5)}`)) : ''}</em></div></div>
+      <div class="uf-meta">${[f.number, airlineName(f.airline), aircraftName(f.aircraft), f.ref].filter(Boolean).map(esc).join(' · ')}</div></div>`; }).join('');
+  return `<section class="card upcoming-flights"><header><h2>Upcoming flights</h2><button class="btn ghost sm" data-add="flight">+ Add flight</button></header>
+    ${up.length ? `<div class="uf-grid">${cards}</div>` : empty('No upcoming flights. Add one with “+ Add flight”.')}</section>`;
+}
+
 function flightsView(tabs) {
-  const fl = list('flights').filter((f) => f.date).sort((a, b) => (b.date + b.dep).localeCompare(a.date + a.dep));
-  const head = `<div class="page-head"><h1>Flights</h1><div class="actions">${tabs}<button class="icon-btn add-round" data-import="flights" title="Import a Flightradar24 CSV" aria-label="Import a Flightradar24 CSV">+</button></div></div>`;
-  if (!fl.length) return head + card('No flights yet', empty('In my.flightradar24.com go to Settings → Export, then press + here to import the file.'));
+  const fl = list('flights').filter((f) => f.date && !isUpcoming(f)).sort((a, b) => (b.date + b.dep).localeCompare(a.date + a.dep));
+  const head = `<div class="page-head"><h1>Flights</h1><div class="actions">${tabs}<button class="icon-btn add-round" data-import="flights" title="Import a Flightradar24 CSV" aria-label="Import a Flightradar24 CSV">+</button></div></div>` + upcomingBlock();
+  if (!fl.length) return head + card('No past flights yet', empty('In my.flightradar24.com go to Settings → Export, then press + here to import the file.'));
   const mins = fl.reduce((s, f) => s + durMin(f.duration), 0);
   const count = (key) => { const m = new Map(); for (const f of fl) { const k = key(f); if (k) m.set(k, (m.get(k) || 0) + 1); } return [...m.entries()].sort((a, b) => b[1] - a[1]); };
   const apSet = new Map();
@@ -1273,6 +1321,8 @@ function bindView(root) {
       if (travelView.filter) document.querySelector('.trip-filter')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       return;
     }
+    const ef = e.target.closest('[data-edit-flight]');
+    if (ef) return flightForm(list('flights').find((x) => x.id === ef.dataset.editFlight));
     const mt = e.target.closest('[data-edit-meeting]');
     if (mt && !e.target.closest('button')) return meetingForm(list('meetings').find((x) => x.id === mt.dataset.editMeeting));
     const t = e.target.closest('button, [data-edit-plan], [data-edit-doc], [data-edit-trip], [data-edit-season], [data-day]');
@@ -1336,6 +1386,7 @@ function bindView(root) {
       if (ds.add === 'goal') return goalForm();
       if (ds.add === 'doc') return await docForm();
       if (ds.add === 'trip') return tripForm();
+      if (ds.add === 'flight') return flightForm();
       if (ds.add === 'season') return seasonForm();
       if (ds.editPlan) return planForm(list('plans').find((x) => x.id === ds.editPlan));
       if (ds.editGoal) return goalForm(list('goals').find((x) => x.id === ds.editGoal));

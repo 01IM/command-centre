@@ -1262,3 +1262,21 @@ body { background: var(--bg) !important; }
 .tb-btn, .tb-btn:first-child, .tb-btn.tb-close { width: 34px; height: 40px; padding: 0; }
 .tb-win { padding: 0 0 0 8px; }
 .tb-btn.tb-close { width: 38px; padding-right: 4px; box-sizing: border-box; }
+/* Upcoming flights */
+.card.upcoming-flights { margin-bottom: 18px; }
+.upcoming-flights > header { display: flex; align-items: center; justify-content: space-between; }
+.uf-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; margin-top: 6px; }
+.up-flight { border: 1px solid var(--frame); border-radius: 12px; padding: 14px 16px; cursor: pointer; background: color-mix(in srgb, var(--text) 3%, transparent); transition: border-color .15s; }
+.up-flight:hover { border-color: var(--accent); }
+.uf-when { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 10px; }
+.uf-when b { color: var(--teal); font-weight: 600; font-size: 13px; }
+.uf-route { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; }
+.uf-route strong { display: block; font-size: 26px; font-weight: 800; letter-spacing: -.02em; line-height: 1.1; }
+.uf-route small { display: block; color: var(--text-3); font-size: 12px; }
+.uf-route em { display: block; font-style: normal; color: var(--text-2); font-size: 12.5px; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.uf-route .r { text-align: right; }
+.uf-line { display: flex; align-items: center; gap: 6px; color: var(--accent); }
+.uf-line i { flex: 1; height: 0; border-top: 1.5px dashed color-mix(in srgb, var(--accent) 45%, transparent); }
+.uf-line .ico { width: 18px; height: 18px; }
+.uf-meta { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line-soft); color: var(--text-3); font-size: 12.5px; }
+.uf-plane { width: 18px; height: 18px; fill: currentColor; transform: rotate(90deg); flex: none; }
