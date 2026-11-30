@@ -3,7 +3,7 @@
 import { kvGet, kvSet, state } from './store.js';
 import { netFetch } from './net.js';
 
-export const DEFAULT_LOCATION = { name: 'Kuwait City', lat: 29.3759, lon: 47.9774 };
+export const DEFAULT_LOCATION = { name: 'London', label: 'London', lat: 51.5072, lon: -0.1276, tz: 'Europe/London', country: 'United Kingdom', cc: 'GB' };
 export const loc = () => state.settings.location || DEFAULT_LOCATION;
 
 // ---------- prayer times ----------
@@ -11,7 +11,7 @@ const PRAYERS = ['Fajr', 'Sunrise', 'Dhuhr', 'Asr', 'Maghrib', 'Isha'];
 
 async function fetchPrayerMonth(year, month) {
   const { lat, lon } = loc();
-  const method = state.settings.prayerMethod ?? 9; // 9 = Kuwait
+  const method = state.settings.prayerMethod ?? 3; // 3 = Muslim World League (set from your country during setup)
   const key = `prayer:${year}-${month}:${lat.toFixed(2)},${lon.toFixed(2)}:${method}`;
   const cached = await kvGet(key);
   if (cached) return cached;

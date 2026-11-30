@@ -6,7 +6,9 @@ import { disconnect } from './oauth.js';
 import { isApp, openExternal, joinMeeting } from './net.js';
 import { wxIcon, moonInfo, moonSVG, clockFace, zoneTime } from './visuals.js';
 import { mountCube } from './cube.js';
-import { holidaysBetween, setHijriShifts, HOLIDAY_COLOR } from './holidays.js';
+import { holidaysBetween, setHijriShifts, setHolidayRegion, HOLIDAY_COLOR } from './holidays.js';
+import { runWelcome, WIDGET_CHOICES, DEFAULT_WIDGETS } from './welcome.js';
+import { cityPicker, placeLabel, currencyFor, prayerMethodFor } from './places.js';
 import { mountTitlebar } from './titlebar.js';
 import { mountHome, homeLayout, orderWidgets } from './layout.js';
 import * as V from './vault.js';
@@ -133,7 +135,10 @@ const VIEWS = [
 // Some sections are left out of the phone and tablet versions on purpose.
 const deviceType = () => (isApp() ? 'desktop' : matchMedia('(max-width: 640px)').matches ? 'phone' : 'tablet');
 const HIDDEN_ON = { phone: ['files', 'weather', 'cube', 'prayer'], tablet: ['files', 'weather', 'prayer'], desktop: [] };
-const hasFeature = (f) => !HIDDEN_ON[deviceType()].includes(f);
+// Optional extras can also be switched off in Settings → Widgets (saved per person, synced).
+const OPTIONAL = ['weather', 'prayer', 'health', 'budget', 'files', 'cube', 'overwatch'];
+const hasFeature = (f) => !HIDDEN_ON[deviceType()].includes(f) && !(OPTIONAL.includes(f) && state.settings.widgets?.[f] === false);
+function applyFeatures() { document.body.classList.toggle('no-cube', !hasFeature('cube')); setHolidayRegion(state.settings.holidayRegion || 'none'); }
 const views = () => VIEWS.filter(([id]) => hasFeature(id));
 const mobileTabs = () => ['home', 'schedule', 'tasks', hasFeature('files') ? 'files' : 'documents', 'more'];
 // Your name lives in your own settings (synced, encrypted), never in the app's code.
@@ -143,7 +148,7 @@ const initials = () => myName().split(/\s+/).filter(Boolean).map((w) => w[0]).sl
 function applyName() {
   document.querySelectorAll('.avatar-btn .initials').forEach((el) => (el.textContent = initials()));
   const sub = document.querySelector('.brand small'); if (sub) sub.textContent = myName();
-  const made = document.querySelector('.sidebar-foot .made'); if (made) made.textContent = firstName() ? `Made for ${firstName()} by Claude` : 'Made by Claude';
+  const made = document.querySelector('.sidebar-foot .made'); if (made) made.textContent = 'Made by Claude';
 }
 const people = () => (state.settings.people?.length ? state.settings.people : [firstName() || 'Me']);
 const filesView = { person: null, category: 'All', q: '' };
@@ -169,7 +174,12 @@ function countryName(c) {
 const cityList = (s) => String(s || '').split(/\s*(?:,|;|\/|\band\b)\s*/i).map((c) => c.trim()).filter(Boolean).map((c) => CITY_ABBR[c] || CITY_ABBR[c.toUpperCase()] || c);
 const cityNames = (s) => String(s || '').split(/\s*[,/;]\s*/).filter(Boolean).map((c) => CITY_ABBR[c] || CITY_ABBR[c.toUpperCase()] || c).join(', ');
 const fmtSize = (b) => b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + ' KB' : (b / 1048576).toFixed(1) + ' MB';
-const WORLD = [['London', 'Europe/London'], ['New York', 'America/New_York'], ['Karachi', 'Asia/Karachi']];
+// Your main clock follows where you live; the three small clocks are whichever cities you pick in Settings.
+const DEFAULT_CLOCKS = [{ name: 'London', tz: 'Europe/London' }, { name: 'New York', tz: 'America/New_York' }, { name: 'Tokyo', tz: 'Asia/Tokyo' }];
+const worldClocks = () => (Array.isArray(state.settings.worldClocks) && state.settings.worldClocks.length ? state.settings.worldClocks : DEFAULT_CLOCKS).slice(0, 3);
+const homeTz = () => loc().tz || undefined;
+const homeLabel = () => loc().label || loc().name || '';
+const fmtClock = (d) => { try { return new Date(d).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: homeTz() }).replace(/\s?([AP])M/, (_, x) => ' ' + x.toLowerCase() + 'm'); } catch { return fmtTime(d); } };
 const calView = { y: new Date().getFullYear(), m: new Date().getMonth(), sel: null };
 const fmt24 = (d) => { const x = D(d); return String(x.getHours()).padStart(2, '0') + String(x.getMinutes()).padStart(2, '0'); };
 let current = 'home';
@@ -224,6 +234,7 @@ async function doRender(entering, force = false) {
     if (entering) { void main.offsetWidth; requestAnimationFrame(() => main.classList.remove('enter')); }
     bindView(main);
     if (current === 'home') mountHomeLayout();
+    if (current === 'settings') mountPlacePickers(main);
     liveUpdate();
   } finally {
     rendering = false;
@@ -273,8 +284,8 @@ function connectCta(provider, what) {
   return `<div class="connect"><p>${esc(what)}</p><button class="btn primary sm" data-connect="${provider}">Connect ${name}</button></div>`;
 }
 
-// Meetings you add yourself (with a tag such as Ignixtech or Plot.it and your own Zoom link), shown alongside your calendars.
-const MEET_TAGS = ['Ignixtech', 'Plot.it', 'Personal'];
+// Meetings you add yourself (with a tag such as a company name and your own Zoom link), shown alongside your calendars.
+const MEET_TAGS = ['Work', 'Personal'];
 const TAG_COLORS = ['#7c93ff', '#2dd4bf', '#f59e0b', '#f472b6', '#a78bfa', '#34d399', '#fb7185', '#38bdf8'];
 function tagColor(tag) {
   const cal = I.calendars().find((c) => c.name.toLowerCase() === String(tag || '').toLowerCase());
@@ -292,12 +303,13 @@ function manualMeetings(from = new Date(0), to = new Date(8.64e15)) {
 }
 const allMeetings = () => [...(cache.calendar?.events || []), ...manualMeetings()].sort((a, b) => new Date(a.start) - new Date(b.start));
 function meetingForm(m = {}, { date } = {}) {
-  const tags = [...new Set([...MEET_TAGS, ...I.calendars().map((c) => c.name), ...list('meetings').map((x) => x.tag).filter(Boolean)])];
+  const used = list('meetings').filter((x) => x.tag).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).map((x) => x.tag);
+  const tags = [...new Set([...used, ...I.calendars().map((c) => c.name), ...MEET_TAGS])];
   openForm({
     title: m.id ? 'Edit meeting' : 'New meeting',
     fields: [
       { name: 'title', label: 'Meeting', required: true, value: m.title, placeholder: 'Call with…', wide: true },
-      { name: 'tag', label: 'Tag', value: m.tag || 'Ignixtech', suggest: tags, placeholder: 'Ignixtech, Plot.it…' },
+      { name: 'tag', label: 'Tag', value: m.tag || tags[0], suggest: tags, placeholder: 'Company or project' },
       { name: 'date', label: 'Date', type: 'date', required: true, value: m.date || date || ymd(new Date()) },
       { name: 'time', label: 'Start', type: 'time', step: 900, required: true, value: m.time },
       { name: 'duration', label: 'Length', type: 'select', options: [['15', '15 min'], ['30', '30 min'], ['45', '45 min'], ['60', '1 hour'], ['90', '1½ hours'], ['120', '2 hours']], value: String(m.duration || 60) },
@@ -315,7 +327,7 @@ function meetingForm(m = {}, { date } = {}) {
 
 async function meetingsBlock({ days = 1, max = 6 } = {}) {
   const evs = allMeetings();
-  if (!I.calendars().length && !list('meetings').length) return `<div class="connect"><p>Add your calendars (Google, Plot.it…) to see your Zoom, Teams and Meet calls.</p><a class="btn primary sm" href="#settings">Add calendar</a></div>`;
+  if (!I.calendars().length && !list('meetings').length) return `<div class="connect"><p>Add your calendars (Google, Outlook, work email) to see your Zoom, Teams and Meet calls.</p><a class="btn primary sm" href="#settings">Add calendar</a></div>`;
   const now = new Date();
   const until = startOfDay(); until.setDate(until.getDate() + days);
   const items = evs.filter((e) => new Date(e.end) > now && new Date(e.start) < until).slice(0, max);
@@ -463,7 +475,7 @@ function sparkline(points, w = 300, h = 60) {
 async function healthBlock({ detail = false } = {}) {
   const status = await I.connectionStatus('google');
   const h = normaliseHealth(cache.health);
-  if (!h) return status === 'connected' ? empty('Syncing sleep and heart rate…') : !isApp() ? empty(Sync.enabled() ? 'Connect Fitbit in the Windows app — your sleep and heart rate then sync here.' : 'Turn on sync in Settings to see your Fitbit data from the Windows app.') : connectCta('google', 'Show last night’s sleep and your heart rate from your Fitbit Air.');
+  if (!h) return status === 'connected' ? empty('Syncing sleep and heart rate…') : !isApp() ? empty(Sync.enabled() ? 'Connect Fitbit in the Windows app — your sleep and heart rate then sync here.' : 'Turn on sync in Settings to see your Fitbit data from the Windows app.') : connectCta('google', 'Show last night’s sleep and your heart rate from your Fitbit.');
   const days = sleepDays(h.sleep);
   const last = days[0];
   const week = days.filter((d) => daysUntil(d.key) >= -7);
@@ -539,7 +551,7 @@ function normaliseHealth(h) {
 const VIEW_RENDER = {
   async home() {
     const now = new Date();
-    const hr = now.getHours();
+    const hr = (() => { try { return +new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: homeTz() }).format(now); } catch { return now.getHours(); } })();
     const greet = hr < 5 ? 'Good night' : hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
     const lastNote = list('notes').sort((a, b) => b.updatedAt - a.updatedAt)[0];
     const widgets = [
@@ -549,18 +561,18 @@ const VIEW_RENDER = {
       hasFeature('weather') && ['weather', card('Weather', await safe(() => weatherBlock(), 'weather'), { id: 'weather', link: 'weather', cls: 'weather-card', action: '<button class="icon-btn" data-refresh="weather" title="Refresh">↻</button>' })],
       ['plans', card('Plans', await safe(() => plansBlock(), 'plans'), { id: 'plans', link: 'schedule', action: '<button class="icon-btn" data-add="plan" title="Add plan">+</button>' })],
       ['docs', card('Document expiry', await safe(() => docsAlertBlock({ max: 3 }), 'docs'), { id: 'docs', link: 'documents', cls: 'compact' })],
-      ['budget', card('Finances', await safe(() => budgetBlock(), 'budget'), { id: 'budget', link: 'budget', cls: 'compact', action: `<span class="card-actions">${eyeBtn()}<button class="icon-btn" data-add="budget" title="Add">+</button></span>` })],
-      ['health', card('Sleep & heart rate', await safe(() => healthBlock(), 'health'), { id: 'health', link: 'health', action: '<button class="icon-btn" data-refresh="health" title="Refresh">↻</button>' })],
+      hasFeature('budget') && ['budget', card('Finances', await safe(() => budgetBlock(), 'budget'), { id: 'budget', link: 'budget', cls: 'compact', action: `<span class="card-actions">${eyeBtn()}<button class="icon-btn" data-add="budget" title="Add">+</button></span>` })],
+      hasFeature('health') && ['health', card('Sleep & heart rate', await safe(() => healthBlock(), 'health'), { id: 'health', link: 'health', action: '<button class="icon-btn" data-refresh="health" title="Refresh">↻</button>' })],
       ['goals', card('Goals', await safe(() => goalsBlock(), 'goals'), { id: 'goals', link: 'goals', action: '<button class="icon-btn" data-add="goal" title="Add goal">+</button>' })],
-      ['overwatch', card('Overwatch', await safe(() => overwatchBlock(), 'overwatch'), { id: 'overwatch', cls: 'ow-card' })],
+      hasFeature('overwatch') && ['overwatch', card('Overwatch', await safe(() => overwatchBlock(), 'overwatch'), { id: 'overwatch', cls: 'ow-card' })],
       ['note', card('Quick note', `<form data-form="quicknote" class="quick-note"><textarea name="text" rows="3" placeholder="Jot something down…"></textarea><button class="btn primary sm">Save note</button></form>${lastNote ? `<a class="more" href="#notes">Last: ${esc(lastNote.text.slice(0, 60))}${lastNote.text.length > 60 ? '…' : ''}</a>` : ''}`, { id: 'note' })],
     ].filter(Boolean);
     return `<div class="hero"><button class="avatar-btn hero-avatar ${avatarUrl ? 'has-photo' : ''}" data-avatar-change title="Change profile picture" style="${avatarUrl ? `background-image:url('${avatarUrl}')` : ''}"><span class="initials">${esc(initials())}</span></button><div><h1>${greet}${firstName() ? ', ' + esc(firstName()) : ''}</h1><p data-clock-date>${now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</p></div>
-      <div class="clocks"><div class="clock-main"><span class="clock" data-clock>${fmtTime(now)}</span><small>Kuwait</small></div>
-      <ul class="world">${WORLD.map(([city, tz]) => `<li data-zone="${tz}">${clockFace(38)}<div><b data-zone-text>${zoneTime(tz, now).text}</b><small>${city}<em data-zone-day></em></small></div></li>`).join('')}</ul></div></div>
+      <div class="clocks"><div class="clock-main"><span class="clock" data-clock>${fmtClock(now)}</span><small>${esc(homeLabel())}</small></div>
+      <ul class="world">${worldClocks().map(({ name: city, tz }) => `<li data-zone="${esc(tz)}">${clockFace(38)}<div><b data-zone-text>${zoneTime(tz, now).text}</b><small>${esc(city)}<em data-zone-day></em></small></div></li>`).join('')}</ul></div></div>
     <div class="grid home-grid">${homeCustom() ? orderWidgets(widgets, state.settings['homeLayout_' + deviceType()]).map((w) => w[1]).join('')
       // untouched: the original layout — even rows, Document expiry stacked on Finances
-      : widgets.map((w) => (w[0] === 'docs' ? '<div class="card-stack">' + w[1] : w[0] === 'budget' ? w[1] + '</div>' : w[1])).join('')}    </div>`;
+      : widgets.map((w) => (w[0] === 'docs' ? '<div class="card-stack">' + w[1] + (widgets.some((x) => x[0] === 'budget') ? '' : '</div>') : w[0] === 'budget' ? w[1] + '</div>' : w[1])).join('')}    </div>`;
   },
 
   async schedule() {
@@ -609,7 +621,7 @@ const VIEW_RENDER = {
     return `<div class="page-head"><h1>${monthName}</h1><div class="actions">
         <div class="seg"><button class="btn ghost" data-cal="-1" aria-label="Previous month">‹</button><button class="btn ghost" data-cal="0">Today</button><button class="btn ghost" data-cal="1" aria-label="Next month">›</button></div>
         <button class="btn ghost" data-refresh="calendar" title="Refresh">↻</button><button class="btn ghost" data-add="meeting" data-date="${sel}">+ Meeting</button><button class="btn primary" data-add="plan" data-date="${sel}">+ Add plan</button></div></div>
-      ${!I.calendars().length ? `<section class="card banner"><div class="connect"><p>Add your calendars in Settings (e.g. Personal and Plot.it) to see all your meetings here.</p><a class="btn primary sm" href="#settings">Settings</a></div></section>` : ''}
+      ${!I.calendars().length ? `<section class="card banner"><div class="connect"><p>Add your calendars in Settings (e.g. Personal and Work) to see all your meetings here.</p><a class="btn primary sm" href="#settings">Settings</a></div></section>` : ''}
       <div class="cal-legend">${I.calendars().map((c) => `<button class="legend ${(state.settings.hiddenCalendars || []).includes(c.id) ? 'off' : ''}" data-cal-toggle="${esc(c.id)}" title="Show / hide"><i style="background:${esc(c.color)}"></i>${esc(c.name)}</button>`).join('')}${list('meetings').length ? `<button class="legend ${(state.settings.hiddenCalendars || []).includes('manual') ? 'off' : ''}" data-cal-toggle="manual" title="Show / hide"><i style="background:var(--accent)"></i>Added meetings</button>` : ''}<button class="legend ${showHolidays ? '' : 'off'}" data-cal-toggle="holidays" title="Show / hide"><i style="background:${HOLIDAY_COLOR}"></i>Holidays</button><span class="legend plans"><i></i>Your plans</span></div>
       <div class="cal-layout">
         <section class="card cal"><div class="cal-head">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => `<span>${d}</span>`).join('')}</div><div class="cal-grid">${cells.join('')}</div></section>
@@ -693,7 +705,7 @@ const VIEW_RENDER = {
     return `<div class="page-head"><h1>Expiry dates</h1><div class="actions"><button class="btn primary" data-add="doc">+ Add document</button></div></div>
       <p class="muted">Passports, IDs, visas and licences for you and your family. You'll get reminders 90, 30 and 7 days before anything expires.${hasFeature('files') ? ' Keep the scans themselves in <a class="link" href="#files">Files</a>.' : ''}</p>
       <div class="people-tabs small">${['All', ...ppl].map((p) => `<button class="person ${p === pf ? 'on' : ''}" data-doc-person="${esc(p)}">${esc(p)}</button>`).join('')}<button class="person add" data-add-person>+ Add family member</button></div>
-      ${docs.length ? sections : card('Nothing added yet', empty('Add your passport, Kuwait civil ID, e-visas, visa stickers and driving licence. You can attach a photo or scan of each.', ' <button class="link" data-add="doc">Add the first one</button>'))}`;
+      ${docs.length ? sections : card('Nothing added yet', empty('Add your passport, ID card, visas and driving licence. You can attach a photo or scan of each.', ' <button class="link" data-add="doc">Add the first one</button>'))}`;
   },
 
   async travel() {
@@ -748,7 +760,7 @@ const VIEW_RENDER = {
   async health() {
     return `<div class="page-head"><h1>Sleep & heart rate</h1><div class="actions"><button class="btn ghost" data-refresh="health">↻ Sync now</button></div></div>
       <section class="card">${await healthBlock({ detail: true })}</section>
-      <p class="muted">Data comes from your Fitbit Air through the Google Health app. It refreshes every hour while the dashboard is open (the Windows app stays running in the system tray).</p>`;
+      <p class="muted">Data comes from your Fitbit through the Google Health app. It refreshes every hour while the dashboard is open (the Windows app stays running in the system tray).</p>`;
   },
 
   async notes() {
@@ -789,20 +801,24 @@ const VIEW_RENDER = {
       ${card('Appearance', `<form data-form="appearance" class="stack">
         <label><span>Your name</span><input name="displayName" value="${esc(state.settings.displayName || myName())}" placeholder="First and last name" autocomplete="name"></label>
         <label><span>Theme</span><select name="theme">${[['system', 'Match Windows'], ['dark', 'Dark'], ['light', 'Light']].map(([v, l]) => `<option value="${v}" ${themePref() === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-        <div class="row"><span>Overwatch widget icon</span><span class="spacer"></span><button type="button" class="btn ghost sm" data-ow-icon>Choose image</button><button type="button" class="btn ghost sm" data-ow-icon-remove>Reset</button></div>
+        ${!hasFeature('overwatch') ? '' : `<div class="row"><span>Overwatch widget icon</span><span class="spacer"></span><button type="button" class="btn ghost sm" data-ow-icon>Choose image</button><button type="button" class="btn ghost sm" data-ow-icon-remove>Reset</button></div>`}
         <div class="row"><span>Home layout</span><span class="spacer"></span><button type="button" class="btn ghost sm" data-layout-edit>Edit layout</button><button type="button" class="btn ghost sm" data-layout-reset>Reset</button></div>
         <div class="row"><button type="button" class="btn ghost sm" data-avatar-change>Change profile picture</button><button type="button" class="btn ghost sm" data-avatar-remove>Remove picture</button><span class="spacer"></span><button class="btn primary sm">Save</button></div></form>`)}
-      ${card('Overwatch dates', `<ul class="seasons">${list('seasons').sort((a, b) => a.date.localeCompare(b.date)).map((s) => `<li data-edit-season="${s.id}"><b>${esc(s.name)}</b><small>${s.kind === 'mid' ? 'Mid-season · ' : ''}${fmtDate(s.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })} ${fmtTime(s.date)}${s.note ? ' · ' + esc(s.note) : ''}</small></li>`).join('')}</ul><button class="btn ghost sm" data-add="season">+ Add date</button>`)}
+      ${!hasFeature('overwatch') ? '' : card('Overwatch dates', `<ul class="seasons">${list('seasons').sort((a, b) => a.date.localeCompare(b.date)).map((s) => `<li data-edit-season="${s.id}"><b>${esc(s.name)}</b><small>${s.kind === 'mid' ? 'Mid-season · ' : ''}${fmtDate(s.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })} ${fmtTime(s.date)}${s.note ? ' · ' + esc(s.note) : ''}</small></li>`).join('')}</ul><button class="btn ghost sm" data-add="season">+ Add date</button>`)}
       </div>
       <div class="settings-col">
       ${card('Calendars', `<p class="muted">Add each calendar you want to see — e.g. your personal Google calendar and your work calendar. They're all merged into one view, each in its own colour.</p>
         <ul class="cal-list">${(await Promise.all(I.calendars().map(async (c) => ({ c, st: await kvGet('cal:status:' + c.id) })))).map(({ c, st }) => `<li><i style="background:${esc(c.color)}"></i><div><b>${esc(c.name)}</b>${st ? `<small class="${st.ok ? 'cal-ok' : 'cal-bad'}">${st.ok ? `✓ ${st.count} event${st.count === 1 ? '' : 's'} found · ${fmtTime(st.at)}${st.calendars ? ' · ' + esc(st.calendars.join(', ')) : ''}` : `⚠ ${esc(st.error || 'error')} · ${fmtTime(st.at)}`}</small>` : !isApp() && c.type === 'caldav' ? '<small>Synced from the Windows app</small>' : ''}<small>${c.type === 'caldav' ? esc(c.user + ' · ' + c.url.replace('https://', '')) : esc(c.url.replace(/^(https?:\/\/[^/]+).*/, '$1/…'))}</small></div><button class="icon-btn" data-cal-edit="${esc(c.id)}" title="Edit">✎</button></li>`).join('') || '<li class="empty">No calendars yet.</li>'}</ul>
         <div class="row">${calAt ? `<small class="muted">Updated ${fmtTime(calAt)}</small>` : ''}<span class="spacer"></span><button class="btn ghost sm" data-refresh="calendar" title="Fetch every calendar again now">↻ Refresh</button><button class="btn primary sm" data-cal-add>+ Add calendar</button></div>
         <details class="howto"><summary>Where do I find the link?</summary><p><b>Google Calendar:</b> calendar.google.com → ⚙ Settings → click the calendar under “Settings for my calendars” → Integrate calendar → copy <b>Secret address in iCal format</b>.</p><p><b>Outlook / Microsoft 365 (work):</b> outlook.office.com → ⚙ Settings → Calendar → Shared calendars → Publish a calendar → choose the calendar and “Can view all details” → Publish → copy the <b>ICS</b> link.</p><p>Treat these links like passwords — anyone with one can read that calendar.</p></details>`)}
-      ${card('Location', `<form data-form="location" class="stack"><label><span>Name</span><input name="name" value="${esc(l.name)}"></label><div class="row2"><label><span>Latitude</span><input name="lat" type="number" step="0.0001" value="${l.lat}"></label><label><span>Longitude</span><input name="lon" type="number" step="0.0001" value="${l.lon}"></label></div><div class="row"><button type="button" class="btn ghost sm" data-reset-loc>Kuwait City</button><span class="spacer"></span><button class="btn primary sm">Save</button></div></form><small class="muted">Used for prayer times (Kuwait method) and weather. Units: °C, km/h.</small>`)}
+      ${card('Clocks & location', `<div class="stack set-loc">
+        <div class="field"><span>Where you live</span><div data-loc-picker></div><small class="muted">${esc(placeLabel({ name: l.name, country: l.country || '' }))}${l.tz ? ' · ' + esc(l.tz) : ''}. Used for the main clock, weather${hasFeature('prayer') ? ' and prayer times' : ''}.</small></div>
+        <label><span>Clock label</span><input data-loc-label value="${esc(homeLabel())}" maxlength="24"></label>
+        <div class="field"><span>World clocks</span><div class="clock-slots">${[0, 1, 2].map((i) => `<div class="clock-slot" data-clock-slot="${i}"><b>${esc(worldClocks()[i]?.name || '—')}</b><div data-clock-picker="${i}"></div></div>`).join('')}</div></div>
+      </div>`)}
       </div>
       <div class="settings-col">
-      ${!isApp() ? '' : card('Fitbit Air — sleep & heart rate', `<p class="muted">Needs a free Google Cloud “Desktop app” client (10-minute setup, see the guide). Your health data goes straight from Google to this computer.</p>
+      ${!isApp() ? '' : card('Fitbit — sleep & heart rate', `<p class="muted">Needs a free Google Cloud “Desktop app” client (10-minute setup, see the guide). Your health data goes straight from Google to this computer.</p>
         <form data-form="google-settings" class="stack"><label><span>Client ID</span><input name="googleClientId" value="${esc(state.settings.googleClientId || '')}" placeholder="xxxx.apps.googleusercontent.com"></label>
         <label><span>Client secret</span><input name="googleClientSecret" type="password" value="${esc(state.settings.googleClientSecret || '')}" placeholder="GOCSPX-…"><small>Stays on this computer only.</small></label>
         <div class="row">${badge(gs)}<span class="spacer"></span><button class="btn ghost sm" type="submit">Save</button>${gs !== 'disconnected' ? '<button type="button" class="btn ghost sm" data-disconnect="google">Disconnect</button>' : ''}<button type="button" class="btn primary sm" data-connect="google">${gs === 'connected' ? 'Reconnect' : 'Connect'}</button></div></form>`)}
@@ -812,6 +828,10 @@ const VIEW_RENDER = {
         <label class="toggle"><input type="checkbox" name="notifyPrayer" ${state.settings.notifyPrayer ? 'checked' : ''}><span>Alert at each prayer time</span></label>
         <label class="toggle"><input type="checkbox" name="notifyDocs" ${state.settings.notifyDocs !== false ? 'checked' : ''}><span>Document expiry reminders (90 / 30 / 7 days)</span></label>
         <div class="row"><small class="muted">Shown as Windows notifications while the app runs (it keeps running in the system tray).</small><span class="spacer"></span><button class="btn primary sm">Save</button></div></form>`)}
+      ${card('Widgets & extras', `<form data-form="widgets" class="stack">
+        <div class="toggle-grid">${WIDGET_CHOICES.map(([k, t]) => `<label class="toggle"><input type="checkbox" name="w-${k}" ${state.settings.widgets?.[k] !== false ? 'checked' : ''}><span>${t}</span></label>`).join('')}</div>
+        <label><span>Holidays in the calendar</span><select name="holidayRegion">${[['none', 'None'], ['islamic', 'Islamic dates'], ['KW', 'Kuwait public holidays + Islamic dates']].map(([v, t]) => `<option value="${v}" ${(state.settings.holidayRegion || 'none') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+        <div class="row"><span class="spacer"></span><button class="btn primary sm">Save</button></div></form>`)}
       ${card('Backup', `<p class="muted">Download everything as a file, or restore from one.</p><div class="row"><button class="btn ghost sm" data-export>Download backup</button><button class="btn ghost sm" data-import="backup">Restore backup</button></div>`)}
       </div>
     </div>`;
@@ -820,8 +840,8 @@ const VIEW_RENDER = {
 
 // ---------- budget ----------
 // Items: { kind: 'expense' | 'wish', name, amount, category, date, saved (wishlist: saved so far), note }
-const CURRENCIES = ['KWD', 'USD', 'GBP', 'EUR', 'AED', 'SAR', 'PKR', 'MYR'];
-const currency = () => state.settings.currency || 'KWD';
+const CURRENCIES = [...new Set(['USD', 'EUR', 'GBP', 'KWD', 'AED', 'SAR', 'QAR', 'BHD', 'OMR', 'PKR', 'INR', 'MYR', 'SGD', 'TRY', 'CAD', 'AUD', 'JPY', state.settings?.currency].filter(Boolean))];
+const currency = () => state.settings.currency || 'USD';
 const budgetView = { tab: 'expense' };
 let amountsHidden = (() => { try { return localStorage.getItem('cc-hide-amounts') === '1'; } catch { return false; } })();
 function money(n, { force = false } = {}) {
@@ -950,7 +970,7 @@ function flightForm(f = {}) {
     fields: [
       { name: 'date', label: 'Date', type: 'date', required: true, value: f.date },
       { name: 'number', label: 'Flight number', value: f.number, placeholder: 'KU 101' },
-      { name: 'from', label: 'From', required: true, value: shown(f.from), suggest: aps, placeholder: 'KWI or Kuwait (KWI)' },
+      { name: 'from', label: 'From', required: true, value: shown(f.from), suggest: aps, placeholder: 'Airport code or city, e.g. LHR' },
       { name: 'to', label: 'To', required: true, value: shown(f.to), suggest: aps, placeholder: 'LHR' },
       { name: 'dep', label: 'Departs', type: 'time', value: (f.dep || '').slice(0, 5) },
       { name: 'arr', label: 'Arrives', type: 'time', value: (f.arr || '').slice(0, 5) },
@@ -1222,11 +1242,11 @@ async function calendarForm(c = {}) {
   openForm({
     title: c.id ? 'Edit calendar' : 'Add calendar',
     fields: [
-      { name: 'name', label: 'Name', required: true, value: c.name || (I.calendars().length ? 'Plot.it' : 'Personal'), placeholder: 'Personal, Plot.it…' },
+      { name: 'name', label: 'Name', required: true, value: c.name || (I.calendars().length ? 'Work' : 'Personal'), placeholder: 'Personal, Work…' },
       { name: 'color', label: 'Colour', type: 'select', options: I.CAL_COLORS.map((x, i) => [x, ['Gold', 'Blue', 'Green', 'Red', 'Lilac', 'Orange', 'Teal', 'Pink'][i]]), value: color },
-      { name: 'type', label: 'Kind of calendar', type: 'select', wide: true, value: type, options: [['ics', 'Google / Outlook — private iCal link'], ['caldav', 'Work email calendar (CalDAV, e.g. Plot.it / cPanel)']] },
+      { name: 'type', label: 'Kind of calendar', type: 'select', wide: true, value: type, options: [['ics', 'Google / Outlook — private iCal link'], ['caldav', 'Work email calendar (CalDAV, e.g. cPanel mail)']] },
       { name: 'url', label: 'iCal / ICS link', value: type === 'ics' ? c.url : '', wide: true, placeholder: 'https://calendar.google.com/calendar/ical/…/basic.ics', hint: 'Google: “Secret address in iCal format”. Outlook: Publish a calendar → ICS link.', group: 'ics' },
-      { name: 'server', label: 'Server', value: c.url || '', placeholder: 'https://mail.yourcompany.com:2080', wide: true, hint: 'From your email provider. Plot.it: https://mail.yourcompany.com:2080', group: 'caldav' },
+      { name: 'server', label: 'Server', value: c.url || '', placeholder: 'https://mail.yourcompany.com:2080', wide: true, hint: 'From your email provider, e.g. https://mail.yourcompany.com:2080 for cPanel mail', group: 'caldav' },
       { name: 'user', label: 'Email / username', value: c.user || '', placeholder: 'you@yourcompany.com', group: 'caldav' },
       { name: 'password', label: hasPw ? 'Password (leave empty to keep)' : 'Email password', type: 'password', group: 'caldav', hint: 'Stored only on this computer — never synced.' },
     ],
@@ -1235,7 +1255,7 @@ async function calendarForm(c = {}) {
       toast('Testing… this can take a few seconds');
       const log = await diagnose({ server: c.url, user: c.user, password: await kvGet('calsecret:' + c.id), principal: c.principal });
       const dlg = $('#viewer');
-      dlg.innerHTML = `<div class="diag"><h3>Plot.it connection test</h3><pre>${esc(log)}</pre><div class="row"><button class="btn ghost sm" id="diagCopy">Copy</button><span class="spacer"></span><button class="btn primary sm" onclick="this.closest('dialog').close()">Close</button></div></div>`;
+      dlg.innerHTML = `<div class="diag"><h3>Calendar connection test</h3><pre>${esc(log)}</pre><div class="row"><button class="btn ghost sm" id="diagCopy">Copy</button><span class="spacer"></span><button class="btn primary sm" onclick="this.closest('dialog').close()">Close</button></div></div>`;
       $('#modal').close(); dlg.showModal();
       $('#diagCopy').onclick = () => { navigator.clipboard?.writeText(log); toast('Copied', 'ok'); };
     } } : null,
@@ -1420,7 +1440,6 @@ function bindView(root) {
         cache.todo.tasks = cache.todo.tasks.filter((x) => x.id !== ds.done); await kvSet('cache:todo', cache.todo);
         return render();
       }
-      if (ds.resetLoc !== undefined) { await setSetting('location', DEFAULT_LOCATION); await refresh('weather', true); await refresh('prayer'); return render(); }
       if (ds.export !== undefined) {
         const blob = new Blob([JSON.stringify(S.snapshot(), null, 2)], { type: 'application/json' });
         const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `dashboard-backup-${new Date().toISOString().slice(0, 10)}.json`; a.click();
@@ -1500,8 +1519,9 @@ function bindView(root) {
         await setSetting('googleClientId', v.googleClientId.trim()); await setSetting('googleClientSecret', v.googleClientSecret.trim()); toast('Saved', 'ok');
       } else if (kind === 'ms-settings') {
         await setSetting('msClientId', v.msClientId.trim()); toast('Saved', 'ok');
-      } else if (kind === 'location') {
-        await setSetting('location', { name: v.name || 'Custom', lat: +v.lat, lon: +v.lon }); await refresh('weather', true); await refresh('prayer'); toast('Location saved', 'ok');
+      } else if (kind === 'widgets') {
+        const w = {}; for (const [k] of WIDGET_CHOICES) w[k] = !!v['w-' + k];
+        await setSetting('widgets', w); await setSetting('holidayRegion', v.holidayRegion); applyFeatures(); renderNav(); toast('Saved', 'ok'); render();
       } else if (kind === 'notify') {
         await setSetting('notifyMeetings', !!v.notifyMeetings); await setSetting('notifyPrayer', !!v.notifyPrayer); await setSetting('notifyDocs', !!v.notifyDocs);
         if (!isApp() && 'Notification' in window && Notification.permission === 'default') await Notification.requestPermission();
@@ -1659,7 +1679,7 @@ let prayerRefreshing = false;
 function liveUpdate() {
   if (document.hidden) return; // nothing to draw while the window is hidden or in the tray
   const now = new Date();
-  $$('[data-clock]').forEach((el) => { const t = fmtTime(now); if (el.textContent !== t) el.textContent = t; });
+  $$('[data-clock]').forEach((el) => { const t = fmtClock(now); if (el.textContent !== t) el.textContent = t; });
   $$('[data-countdown]').forEach((el) => (el.textContent = countdown(+el.dataset.countdown - now)));
   $$('[data-zone]').forEach((li) => {
     const z = zoneTime(li.dataset.zone, now);
@@ -1807,6 +1827,42 @@ async function pickOwIcon() {
   } catch { toast('That image format isn’t supported — try a PNG or JPG', 'error'); }
 }
 
+// Settings → Clocks & location: city search boxes for where you live and the three world clocks.
+function mountPlacePickers(root) {
+  const host = $('[data-loc-picker]', root);
+  if (host) cityPicker(host, { placeholder: 'Search for your city…', onPick: async (p) => {
+    const old = loc();
+    await setSetting('location', { name: p.name, label: p.name, lat: p.lat, lon: p.lon, tz: p.tz, country: p.country, cc: p.cc });
+    if (old.cc !== p.cc) await setSetting('prayerMethod', prayerMethodFor(p.cc));
+    Sync.soon?.(1500); toast('Location set to ' + p.name, 'ok');
+    await refresh('weather', true); await refresh('prayer'); render();
+  } });
+  const label = $('[data-loc-label]', root);
+  if (label) label.onchange = async () => { await setSetting('location', { ...loc(), label: label.value.trim() || loc().name }); Sync.soon?.(1500); toast('Saved', 'ok'); };
+  $$('[data-clock-picker]', root).forEach((el) => cityPicker(el, { placeholder: 'Change city…', onPick: async (p) => {
+    const i = +el.dataset.clockPicker, next = worldClocks().map((c) => ({ ...c }));
+    next[i] = { name: p.name, tz: p.tz };
+    await setSetting('worldClocks', next); Sync.soon?.(1500); toast('Clock ' + (i + 1) + ' set to ' + p.name, 'ok'); render();
+  } }));
+}
+
+// Installs from before the app was made shareable keep exactly what they had: nothing to set up again.
+async function migrateExisting() {
+  const st = state.settings;
+  if (st.onboarded) return false;
+  const hasData = st.displayName || st.people?.length || st.calendars?.length || st.location || ['trips', 'plans', 'docs', 'notes', 'flights', 'goals'].some((c) => list(c).length);
+  if (!hasData) return false;
+  const l = st.location || { name: 'Kuwait City', lat: 29.3759, lon: 47.9774 };
+  if (!l.tz) await setSetting('location', { ...l, tz: 'Asia/Kuwait', label: 'Kuwait', country: 'Kuwait', cc: 'KW' });
+  if (!st.currency) await setSetting('currency', 'KWD');
+  if (st.prayerMethod == null) await setSetting('prayerMethod', 9);
+  if (!st.worldClocks) await setSetting('worldClocks', [{ name: 'London', tz: 'Europe/London' }, { name: 'New York', tz: 'America/New_York' }, { name: 'Karachi', tz: 'Asia/Karachi' }]);
+  if (!st.widgets) await setSetting('widgets', Object.fromEntries(WIDGET_CHOICES.map(([k]) => [k, true])));
+  if (!st.holidayRegion) await setSetting('holidayRegion', 'KW');
+  await setSetting('onboarded', true);
+  return true;
+}
+
 // ---------- startup ----------
 async function start() {
   await S.loadState();
@@ -1815,7 +1871,8 @@ async function start() {
     for (const [i, s] of DEFAULT_SEASONS.entries()) if (!list('seasons').some((x) => x.name === s.name)) await upsert('seasons', { id: 'ow-default-' + i, ...s });
     await setSetting('owSeasonsSeeded', true);
   }
-  applyTheme(); loadAvatar(); loadOwIcon(); applyName();
+  await migrateExisting();
+  applyTheme(); loadAvatar(); loadOwIcon(); applyName(); applyFeatures();
   if (isApp()) mountTitlebar();
   migrateDocImages().catch((e) => console.warn(e));
   $('#avatar').onclick = pickAvatar;
@@ -1826,6 +1883,12 @@ async function start() {
   let lastDevice = deviceType();
   addEventListener('resize', () => { const d = deviceType(); if (d !== lastDevice) { lastDevice = d; route(); } });
   route();
+  if (!state.settings.onboarded) runWelcome({
+    pickPhoto: async () => { await pickAvatar(); return kvGet('profilePhoto'); },
+    addCalendar: () => new Promise((res) => { calendarForm(); const m = $('#modal'); const done = () => { m.removeEventListener('close', done); res(); }; m?.addEventListener('close', done); }),
+    openSyncSettings: async () => { await setSetting('onboarded', true); location.hash = '#settings'; },
+    onDone: async () => { applyName(); applyFeatures(); renderNav(); await Promise.all([refresh('weather', true), refresh('prayer')]); render(); },
+  });
   await Sync.init();
   S.onChange((ev) => {
     if (ev.type === 'profilePhoto') return loadAvatar();
@@ -1833,6 +1896,7 @@ async function start() {
     if (ev.type === 'cube') return cube?.reload?.();
     if (ev.collection === '*') loadCaches().then(() => { if (!isApp()) refresh('calendar'); });
     else Sync.soon();
+    applyFeatures();
     render();
   });
   Sync.onStatus(() => { const el = $('#syncStatus'); if (el) el.innerHTML = syncBadge(); if (current === 'settings' && !isBusy()) render(); });

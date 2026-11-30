@@ -1,4 +1,4 @@
-// CalDAV reader for calendars that live on a mail server (e.g. Plot.it's cPanel mail at
+// CalDAV reader for calendars that live on a mail server (e.g. cPanel mail at
 // mail.yourcompany.com:2080). Signs in with the work email + password, finds the calendars, and
 // asks for the events in a date range. Returns ordinary iCalendar text for ical.js to read.
 // Runs in the Windows app (requests go through the app, so browser security limits don't apply).
