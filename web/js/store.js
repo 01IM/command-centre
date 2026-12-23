@@ -28,9 +28,11 @@ async function tx(storeName, mode, fn) {
     const t = d.transaction(storeName, mode);
     const store = t.objectStore(storeName);
     let result;
-    Promise.resolve(fn(store)).then((r) => { result = r; });
+    Promise.resolve(fn(store)).then((r) => { result = r; }, reject);
     t.oncomplete = () => resolve(result);
     t.onerror = () => reject(t.error);
+    // e.g. the disk is full: without this the caller would wait forever
+    t.onabort = () => reject(t.error || new Error('Could not save on this device'));
   });
 }
 

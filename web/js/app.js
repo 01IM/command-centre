@@ -1698,7 +1698,7 @@ function syncBadge() {
   if (st.state === 'syncing') return '<span class="badge reconnect">Syncing…</span>';
   if (st.state === 'error') return `<span class="badge bad" title="${esc(st.error || '')}">Sync problem</span> <small class="muted">${esc((st.error || '').slice(0, 120))}</small>`;
   if (st.state === 'offline') return `<span class="badge">Offline</span> <small class="muted">last synced ${when}</small>`;
-  return `<span class="badge connected">Synced</span> <small class="muted">${when}</small>`;
+  return `<span class="badge connected">Synced</span> <small class="muted">${when}${st.filesError ? ' · files: ' + esc(st.filesError.slice(0, 120)) : ''}</small>`;
 }
 
 // ---------- appearance: theme + profile picture ----------
