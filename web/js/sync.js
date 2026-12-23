@@ -31,8 +31,16 @@ export const config = () => cfg;
 export const enabled = () => !!(cfg && key && cfg.refresh_token);
 
 // ---------------- Supabase REST helpers (no SDK needed) ----------------
+// Every request has a time limit, so one stuck connection can't block all later syncs (the next tick retries).
+const TIME_LIMIT = 45000, FILE_TIME_LIMIT = 600000;
+const limit = (path) => AbortSignal.timeout(path.startsWith('/storage/') ? FILE_TIME_LIMIT : TIME_LIMIT);
+const friendly = (e) => {
+  if (e?.name === 'TimeoutError') return 'The sync server is too slow to answer. Trying again shortly.';
+  if (e instanceof TypeError && /fetch|load failed|network/i.test(e.message)) return 'Can’t reach the sync server. If your internet works, your Supabase project may be paused: resume it at supabase.com';
+  return typeof e === 'string' ? e : e.message;
+};
 async function auth(path, body) {
-  const res = await fetch(`${cfg.url}/auth/v1/${path}`, { method: 'POST', headers: { apikey: cfg.anon, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const res = await fetch(`${cfg.url}/auth/v1/${path}`, { signal: limit('/auth/'), method: 'POST', headers: { apikey: cfg.anon, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(j.msg || j.error_description || j.message || j.error || `Sign-in failed (${res.status})`);
   return j;
@@ -49,7 +57,7 @@ async function token() {
 }
 async function api(path, opts = {}) {
   const t = await token();
-  const res = await fetch(`${cfg.url}${path}`, { ...opts, headers: { apikey: cfg.anon, Authorization: `Bearer ${t}`, ...(opts.headers || {}) } });
+  const res = await fetch(`${cfg.url}${path}`, { signal: limit(path), ...opts, headers: { apikey: cfg.anon, Authorization: `Bearer ${t}`, ...(opts.headers || {}) } });
   if (!res.ok) {
     const txt = await res.text().catch(() => '');
     throw new Error(`Sync error ${res.status}${txt ? ': ' + txt.slice(0, 160) : ''}`);
@@ -132,7 +140,7 @@ export function syncNow() {
       setStatus({ state: 'ready', last, error: null });
     } catch (e) {
       console.warn('sync', e);
-      setStatus({ state: navigator.onLine ? 'error' : 'offline', error: typeof e === 'string' ? e : e.message });
+      setStatus({ state: navigator.onLine ? 'error' : 'offline', error: friendly(e) });
     } finally { running = null; }
   })();
   return running.p;

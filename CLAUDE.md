@@ -103,6 +103,7 @@ A free personal dashboard covering meetings, to-dos, plans, weather, prayer time
 - **Footer:** small "Made by Claude" and "GitHub" (links to the repo).
 
 ## Recent changes (newest first)
+- Sync requests time out (45 s, files 10 min) and retry instead of hanging forever; clearer message when Supabase can't be reached.
 - Keep-awake job: `.github/workflows/keep-awake.yml` contacts Supabase every other day so the free project doesn't pause. Uses the repo secrets `SUPABASE_URL` and `SUPABASE_ANON_KEY`; never write either in the repo.
 - 1742ea3: Shareable app.
   - Welcome screen, Clocks & location (city search, 3 world clocks), Widgets & extras toggles, holiday regions.
