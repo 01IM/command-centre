@@ -93,7 +93,7 @@ What syncs: plans, to-dos, goals, notes, expiry dates, travel and flights, Overw
 
 **Calendars and Fitbit on the phone:** iPhones can't read Google/Outlook calendar links or Fitbit directly, so the Windows app (running in the tray) passes them on through sync. To let the phone and iPad refresh calendars **on their own**, even with the laptop off, add the optional calendar helper: Supabase → **Edge Functions → Deploy a new function → Via Editor** → name it `ics` → paste [`docs/ics-function.ts`](docs/ics-function.ts) → **Deploy**.
 
-**Free-plan notes:** 500 MB of data plus 1 GB of files, which is plenty. Supabase pauses free projects after 7 days with no activity, but daily use keeps it awake. If it ever pauses, click *Restore* in the dashboard.
+**Free-plan notes:** 500 MB of data plus 1 GB of files, which is plenty. Supabase pauses free projects after 7 days with no activity, but daily use keeps it awake. If it ever pauses, click *Resume project* in the dashboard. The `Keep sync awake` job contacts it every other day; to turn it on, add two secrets under the repo's **Settings → Secrets and variables → Actions**: `SUPABASE_URL` (Project URL) and `SUPABASE_ANON_KEY` (publishable/anon key, never the secret one).
 
 ## Cube timer
 

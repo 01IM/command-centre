@@ -1,0 +1,48 @@
+name: Keep sync awake
+
+# Free Supabase projects pause after about a week without activity, which stops sync.
+# This makes one tiny database request every other day. It reads no data: the public key can't see anyone's rows.
+# Needs two repository secrets (Settings > Secrets and variables > Actions): SUPABASE_URL and SUPABASE_ANON_KEY.
+on:
+  schedule:
+    - cron: '23 5 */2 * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Contact the database
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "::warning::Not set up yet: add the SUPABASE_URL and SUPABASE_ANON_KEY secrets."
+            exit 0
+          fi
+          url="${SUPABASE_URL%/}/rest/v1/items?select=id&limit=1"
+          for try in 1 2 3; do
+            code=$(curl -sS -m 30 -o body.txt -w '%{http_code}' -H "apikey: $SUPABASE_ANON_KEY" "$url" || true)
+            # 200 = answered. 42501 = the database itself said "no permission", which still counts as activity.
+            if [ "$code" = 200 ] || grep -q '42501' body.txt 2>/dev/null; then
+              echo "Supabase is awake."
+              exit 0
+            fi
+            echo "Try $try: no good answer (HTTP $code)"
+            [ "$try" = 3 ] || sleep "${RETRY_WAIT:-30}"
+          done
+          echo "::error::Supabase did not answer. The project may be paused (resume it at supabase.com/dashboard), or a secret is wrong."
+          exit 1
+
+      # GitHub switches off scheduled jobs after 60 days without commits; re-enabling resets that.
+      - name: Keep this schedule on
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/keep-awake.yml/enable"
