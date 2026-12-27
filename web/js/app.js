@@ -1695,10 +1695,12 @@ function liveUpdate() {
 function syncBadge() {
   const st = Sync.status;
   const when = st.last ? `${fmtTime(st.last)}${sameDay(st.last, new Date()) ? '' : ', ' + fmtDate(st.last, { day: 'numeric', month: 'short' })}` : 'never';
-  if (st.state === 'syncing') return '<span class="badge reconnect">Syncing…</span>';
+  if (st.state === 'syncing') return `<span class="badge reconnect">Syncing…</span>${st.error ? ` <small class="muted">Last try: ${esc(st.error.slice(0, 120))}</small>` : ''}`;
   if (st.state === 'error') return `<span class="badge bad" title="${esc(st.error || '')}">Sync problem</span> <small class="muted">${esc((st.error || '').slice(0, 120))}</small>`;
   if (st.state === 'offline') return `<span class="badge">Offline</span> <small class="muted">last synced ${when}</small>`;
-  return `<span class="badge connected">Synced</span> <small class="muted">${when}${st.filesError ? ' · files: ' + esc(st.filesError.slice(0, 120)) : ''}</small>`;
+  const fp = st.filesProgress;
+  const files = fp ? ` · files: ${fp.done} of ${fp.total} ${fp.dir === 'down' ? 'downloaded' : 'uploaded'}` : st.filesError ? ' · files: ' + esc(st.filesError.slice(0, 120)) : '';
+  return `<span class="badge connected">Synced</span> <small class="muted">${when}${files}</small>`;
 }
 
 // ---------- appearance: theme + profile picture ----------

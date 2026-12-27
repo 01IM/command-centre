@@ -17,7 +17,7 @@ let cfg = null;      // { url, anon, email, uid, refresh_token, access_token, ex
 let key = null;      // CryptoKey (non-extractable), kept in IndexedDB so you only type the passphrase once per device
 let running = null;
 const listeners = new Set();
-export const status = { state: 'off', step: '', last: null, error: null, filesError: null, files: { up: 0, down: 0 } };
+export const status = { state: 'off', step: '', last: null, error: null, filesError: null, files: { up: 0, down: 0 }, filesProgress: null };
 export function onStatus(fn) { listeners.add(fn); }
 function setStatus(patch) { Object.assign(status, patch); listeners.forEach((f) => f(status)); }
 
@@ -131,36 +131,51 @@ export async function disconnect() {
 // Each step says what it's doing; if one makes no progress for a while the sync stops with an error naming it,
 // and the next tick starts again. Nothing can leave the app on "Syncing…" forever.
 let stepAt = 0;
-const step = (name) => { status.step = name; stepAt = Date.now(); };
+let attempt = 0; // each sync attempt gets a number; an attempt the watchdog gave up on stops at its next step
 const STUCK_AFTER = 90000;
 function watched(fn) {
+  const mine = ++attempt;
+  const step = (name) => {
+    if (mine !== attempt) throw new Error('Stopped an earlier sync attempt');
+    status.step = name; stepAt = Date.now();
+  };
   step('starting');
   let timer;
-  const stuck = new Promise((_, reject) => { timer = setInterval(() => { if (Date.now() - stepAt > STUCK_AFTER) reject(new Error(`Sync got stuck while ${status.step}. Trying again.`)); }, 2000); });
-  return Promise.race([fn(), stuck]).finally(() => clearInterval(timer));
+  const stuck = new Promise((_, reject) => { timer = setInterval(() => { if (Date.now() - stepAt > STUCK_AFTER) { attempt++; reject(new Error(`Sync got stuck while ${status.step}`)); } }, 2000); });
+  return Promise.race([fn(step), stuck]).finally(() => clearInterval(timer));
 }
+
+// After a failed sync the automatic retries wait longer each time (1, 2, 4, 8, then every 10 minutes),
+// so the error stays readable and a broken connection isn't hammered. "Sync now" always tries straight away.
+let failures = 0, failedAt = 0;
+const retryWait = () => (failures ? Math.min(600000, 60000 * 2 ** (failures - 1)) : 0);
 const within = (promise, ms, what) => { let t; return Promise.race([promise, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`${what} took too long`)), ms); })]).finally(() => clearTimeout(t)); };
 
-export function syncNow() {
+export function syncNow({ auto = false } = {}) {
   if (!enabled()) return Promise.resolve();
   if (running) { running.again = true; return running.p; }
+  if (auto && Date.now() - failedAt < retryWait()) return Promise.resolve();
   running = { again: false };
   running.p = (async () => {
-    setStatus({ state: 'syncing', error: null });
+    // The last error stays on screen while it tries again, so a sync that keeps failing never just reads "Syncing…".
+    setStatus({ state: 'syncing' });
     try {
       await watched(cycle);
       const last = Date.now(); await kvSet('sync:last', last);
+      failures = 0; failedAt = 0;
       setStatus({ state: 'ready', last, error: null });
     } catch (e) {
       console.warn('sync', e);
-      setStatus({ state: navigator.onLine ? 'error' : 'offline', error: friendly(e) });
+      failures++; failedAt = Date.now();
+      const wait = Math.round(retryWait() / 60000);
+      setStatus({ state: navigator.onLine ? 'error' : 'offline', error: `${friendly(e)}. Trying again in ${wait} minute${wait === 1 ? '' : 's'}.` });
     } finally { const again = running.again; running = null; status.step = ''; if (again && status.state === 'ready') soon(1500); }
   })();
   return running.p;
 }
 
 // `pushed` remembers, per item, the updatedAt we last uploaded or received, so only real changes move.
-async function cycle() {
+async function cycle(step) {
   step('reading saved data');
   const pushed = (await kvGet('sync:pushed', {})) || {};
   const since = await kvGet('sync:since');
@@ -212,6 +227,12 @@ async function cycle() {
     if (r.id === 'calendar' && !isApp()) { await kvSet('relay:calendar', { ...r.value, at: r.updated_at }); changed = true; }
     if (r.id === 'health' && !isApp()) { await kvSet('cache:health', r.value); changed = true; }
   }
+
+  // Keep what was downloaded even if the upload below fails: the next try only fetches newer changes.
+  step('saving download progress');
+  if (incoming._files?.length) await kvSet('sync:pendingFiles', [...((await kvGet('sync:pendingFiles', [])) || []), ...incoming._files]);
+  await kvSet('sync:pushed', { ...pushed });
+  await kvSet('sync:since', maxTs);
 
   // ---- 2. push local changes ----
   step('preparing your changes');
@@ -265,11 +286,9 @@ async function cycle() {
   // ---- 3. files ----
   // Files run on their own afterwards, so a slow or unreadable file never holds up to-dos, plans and the rest.
   step('saving sync progress');
-  if (incoming._files?.length) await kvSet('sync:pendingFiles', [...((await kvGet('sync:pendingFiles', [])) || []), ...incoming._files]);
   await kvSet('sync:pushed', pushed);
-  // Only advance to what we actually pulled: our own writes come back once next time (harmless, they're
-  // recognised as already-known), but nothing another device wrote meanwhile can be skipped.
-  await kvSet('sync:since', maxTs);
+  // sync:since only ever advances to what we actually pulled (saved above): our own writes come back once next
+  // time (harmless, they're recognised as already-known), but nothing another device wrote meanwhile can be skipped.
   if (changed) emit({ type: 'data', collection: '*' });
   runFiles();
 }
@@ -304,8 +323,21 @@ async function syncFiles(incomingFiles) {
   const local = await within(V.listFiles(), 60000, 'Listing your files');
   const localByPath = new Map(local.map((f) => [f.path, f]));
   const rows = [];
+  // Progress is saved every few files, so if the app closes or a file fails halfway, the next sync carries on
+  // from there instead of uploading the whole vault again.
+  const save = async () => {
+    if (rows.length) await upsertRows(rows.splice(0));
+    await kvSet('sync:remoteFiles', remote); await kvSet('sync:knownFiles', known); await kvSet('sync:haveFiles', have);
+  };
+  let shownAt = 0; // redraw the count at most once a second, to keep it light on the CPU
+  const progress = (patch) => {
+    status.filesProgress = patch && { ...(status.filesProgress || {}), ...patch };
+    if (!patch || Date.now() - shownAt > 1000) { shownAt = Date.now(); setStatus({}); }
+  };
+  let firstError = null;
 
-  // 1) local → cloud (new or edited files)
+  // 1) local → cloud (new or edited files), three at a time
+  const toUpload = [];
   for (const f of local) {
     const id = await fileId(f.path);
     const r = remote[id];
@@ -314,19 +346,33 @@ async function syncFiles(incomingFiles) {
     if (k === undefined && r && !r.deleted && r.size === f.size) {            // same file already in the cloud
       known[f.path] = f.modified; have[id] = r.updated_at; continue;
     }
-    const bytes = await within(V.readFile(f.path), 60000, `Reading “${f.path.split('/').pop()}”`);
-    await api(`/storage/v1/object/vault/${objectPath(id)}`, { method: 'POST', headers: { 'x-upsert': 'true', 'Content-Type': 'application/octet-stream' }, body: await encryptBytes(key, bytes) });
-    const meta = { path: f.path, size: f.size, modified: f.modified };
-    const at = Date.now();
-    rows.push({ collection: '_files', id, updated_at: at, deleted: false, payload: await encryptJSON(key, meta) });
-    remote[id] = { ...meta, updated_at: at }; known[f.path] = f.modified; have[id] = at;
-    status.files.up++; changed = true;
+    toUpload.push({ f, id });
   }
+  if (toUpload.length) progress({ dir: 'up', done: 0, total: toUpload.length });
+  let next = 0, sinceSave = 0;
+  const uploader = async () => {
+    while (next < toUpload.length) {
+      const { f, id } = toUpload[next++];
+      try {
+        const bytes = await within(V.readFile(f.path), 60000, `Reading “${f.path.split('/').pop()}”`);
+        await api(`/storage/v1/object/vault/${objectPath(id)}`, { method: 'POST', headers: { 'x-upsert': 'true', 'Content-Type': 'application/octet-stream' }, body: await encryptBytes(key, bytes) });
+        const meta = { path: f.path, size: f.size, modified: f.modified };
+        const at = Date.now();
+        rows.push({ collection: '_files', id, updated_at: at, deleted: false, payload: await encryptJSON(key, meta) });
+        remote[id] = { ...meta, updated_at: at }; known[f.path] = f.modified; have[id] = at;
+        status.files.up++; changed = true;
+        if (++sinceSave >= 10) { sinceSave = 0; await save(); }
+      } catch (e) { firstError ||= e; }                                        // skip it for now, keep going with the rest
+      progress({ done: (status.filesProgress?.done || 0) + 1 });
+    }
+  };
+  await Promise.all([uploader(), uploader(), uploader()]);
+  await save();
+  progress(null);
   // The iPhone / iPad versions don't show Files: they only upload scans attached there (e.g. to an
   // expiry date) and never download the whole vault.
   if (!isApp()) {
-    if (rows.length) await upsertRows(rows);
-    await kvSet('sync:remoteFiles', remote); await kvSet('sync:knownFiles', known); await kvSet('sync:haveFiles', have);
+    if (firstError) throw firstError;
     return changed;
   }
   // 2) local deletions → cloud (only if the cloud copy is the one we had)
@@ -344,6 +390,8 @@ async function syncFiles(incomingFiles) {
     delete known[path];
   }
   // 3) cloud → local (new, edited and deleted files from other devices)
+  const toCheck = Object.entries(remote).filter(([id, r]) => (have[id] || 0) < r.updated_at && !r.deleted);
+  if (toCheck.length) progress({ dir: 'down', done: 0, total: toCheck.length });
   for (const [id, r] of Object.entries(remote)) {
     if ((have[id] || 0) >= r.updated_at) continue;
     const lf = r.path && localByPath.get(r.path);
@@ -351,19 +399,22 @@ async function syncFiles(incomingFiles) {
       if (lf && known[r.path] !== undefined && lf.modified <= known[r.path]) { await within(V.deleteFile(r.path), 60000, 'Deleting a file').catch(() => {}); delete known[r.path]; changed = true; }
       have[id] = r.updated_at; continue;
     }
+    progress({ done: (status.filesProgress?.done || 0) + 1 });
     if (lf && known[r.path] === undefined && lf.size === r.size) { known[r.path] = lf.modified; have[id] = r.updated_at; continue; }
-    const res = await api(`/storage/v1/object/authenticated/vault/${objectPath(id)}`).catch(() => null);
-    if (!res) continue;
-    const bytes = await decryptBytes(key, await res.arrayBuffer());
-    await within(V.writeFileAt(r.path, bytes, mimeOf(r.path)), 60000, 'Saving a file');
-    const after = (await within(V.listFiles(), 60000, 'Listing your files')).find((x) => x.path === r.path);
-    known[r.path] = after ? after.modified : Date.now(); have[id] = r.updated_at;
-    status.files.down++; changed = true;
+    try {
+      const res = await api(`/storage/v1/object/authenticated/vault/${objectPath(id)}`).catch(() => null);
+      if (!res) continue;
+      const bytes = await decryptBytes(key, await res.arrayBuffer());
+      await within(V.writeFileAt(r.path, bytes, mimeOf(r.path)), 60000, 'Saving a file');
+      const after = (await within(V.listFiles(), 60000, 'Listing your files')).find((x) => x.path === r.path);
+      known[r.path] = after ? after.modified : Date.now(); have[id] = r.updated_at;
+      status.files.down++; changed = true;
+      if (++sinceSave >= 10) { sinceSave = 0; await save(); }
+    } catch (e) { firstError ||= e; }
   }
-  if (rows.length) await upsertRows(rows);
-  await kvSet('sync:remoteFiles', remote);
-  await kvSet('sync:knownFiles', known);
-  await kvSet('sync:haveFiles', have);
+  await save();
+  progress(null);
+  if (firstError) throw firstError;
   return changed;
 }
 
@@ -371,7 +422,7 @@ async function syncFiles(incomingFiles) {
 let timer = null, debounce = null; // ticks every 45 s
 export function start() {
   if (timer) return;
-  const tick = () => { if (enabled() && (!document.hidden || isApp())) syncNow(); };
+  const tick = () => { if (enabled() && (!document.hidden || isApp())) syncNow({ auto: true }); };
   timer = setInterval(tick, 45000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
   addEventListener('online', tick);

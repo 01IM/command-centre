@@ -103,6 +103,8 @@ A free personal dashboard covering meetings, to-dos, plans, weather, prayer time
 - **Footer:** small "Made by Claude" and "GitHub" (links to the repo).
 
 ## Recent changes (newest first)
+- Vault files upload faster and resume: `syncFiles` uploads 3 at a time, saves its progress (`_files` rows, `sync:knownFiles`/`haveFiles`) every 10 files so an interrupted sync carries on instead of starting over, skips a failed file and retries it next time, and Settings shows "files: X of Y uploaded" (`status.filesProgress`).
+- Sync no longer looks stuck: the last error stays visible while retrying, automatic retries back off (1, 2, 4, 8, then 10 min; "Sync now" bypasses), an attempt the watchdog gave up on stops at its next step, and download progress (`sync:since`) is saved before uploading.
 - Sync can't hang: every step is watched (90 s) and named in the error, failed IndexedDB saves reject (`onabort`), and vault files sync separately after the data (`runFiles`, queue in kv `sync:pendingFiles`).
 - Sync requests time out (45 s, files 10 min) and retry instead of hanging forever; clearer message when Supabase can't be reached.
 - Keep-awake job: `.github/workflows/keep-awake.yml` contacts Supabase every other day so the free project doesn't pause. Uses the repo secrets `SUPABASE_URL` and `SUPABASE_ANON_KEY`; never write either in the repo.
